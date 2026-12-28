@@ -73,10 +73,12 @@ export class ImageShareService {
       if (base64.length === 0) {
         return undefined;
       }
-      const bytes: Uint8Array = new util.Base64Helper().decodeSync(base64, util.Type.BASIC);
+      const bytes: Uint8Array = await new util.Base64Helper().decode(base64, util.Type.BASIC);
       // 切出精确字节区间:base64 解码结果可能带偏移/多余尾字节,整块 buffer 写进去文件会坏。
-      const body: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      return ImageShareService.writeToShareDir(context, url, body);
+      const body: ArrayBuffer = bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer as ArrayBuffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      return await ImageShareService.writeToShareDir(context, url, body);
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       Log.i(`${LOG_TAG} bridge download error code=${error.code}`);
@@ -85,17 +87,18 @@ export class ImageShareService {
   }
 
   // 把字节写进分享中转目录,返回沙箱绝对路径;超限/写失败返回 undefined。
-  private static writeToShareDir(context: common.UIAbilityContext, url: string, body: ArrayBuffer): string | undefined {
+  private static async writeToShareDir(context: common.UIAbilityContext, url: string,
+    body: ArrayBuffer): Promise<string | undefined> {
     if (body.byteLength === 0 || body.byteLength > MAX_IMAGE_BYTES) {
       Log.i(`${LOG_TAG} download rejected bytes=${body.byteLength}`);
       return undefined;
     }
     let file: fs.File | undefined = undefined;
     try {
-      const dir: string = ImageShareService.prepareDir(context);
+      const dir: string = await ImageShareService.prepareDir(context);
       const path: string = `${dir}/${ImageShareService.fileNameOf(url)}`;
-      file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      fs.writeSync(file.fd, body);
+      file = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      await fs.write(file.fd, body);
       Log.i(`${LOG_TAG} downloaded bytes=${body.byteLength}`);
       return path;
     } catch (err) {
@@ -105,7 +108,7 @@ export class ImageShareService {
     } finally {
       if (file) {
         try {
-          fs.closeSync(file);
+          await fs.close(file);
         } catch (err) {
           Log.e(`${LOG_TAG} close failed: ${JSON.stringify(err)}`);
         }
@@ -126,7 +129,7 @@ export class ImageShareService {
         Log.i(`${LOG_TAG} download failed code=${response.responseCode}`);
         return undefined;
       }
-      return ImageShareService.writeToShareDir(context, url, response.result as ArrayBuffer);
+      return await ImageShareService.writeToShareDir(context, url, response.result as ArrayBuffer);
     } catch (err) {
       const error: BusinessError = err as BusinessError;
       Log.i(`${LOG_TAG} download error code=${error.code}`);
@@ -157,21 +160,21 @@ export class ImageShareService {
   }
 
   // 建目录并清空历史中转件:上一次分享早已完成,留着只会白占缓存。
-  private static prepareDir(context: common.UIAbilityContext): string {
+  private static async prepareDir(context: common.UIAbilityContext): Promise<string> {
     const dir: string = `${context.cacheDir}/${SHARE_DIR_NAME}`;
     try {
-      if (fs.accessSync(dir)) {
-        const stale: string[] = fs.listFileSync(dir);
+      if (await fs.access(dir)) {
+        const stale: string[] = await fs.listFile(dir);
         for (let i: number = 0; i < stale.length; i++) {
           try {
-            fs.unlinkSync(`${dir}/${stale[i]}`);
+            await fs.unlink(`${dir}/${stale[i]}`);
           } catch (err) {
             Log.e(`${LOG_TAG} unlink stale failed: ${JSON.stringify(err)}`);
           }
         }
         return dir;
       }
-      fs.mkdirSync(dir);
+      await fs.mkdir(dir);
     } catch (err) {
       Log.e(`${LOG_TAG} prepare dir failed: ${JSON.stringify(err)}`);
     }
